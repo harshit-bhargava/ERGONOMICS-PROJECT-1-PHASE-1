@@ -44,6 +44,7 @@ class CameraHandler:
         current_time = time.time()
         elapsed_time = current_time - self.last_snapshot_time
 
+
         trigger = False
         interval = getattr(config, "SNAPSHOT_INTERVAL_SECONDS", 6.0)
 
