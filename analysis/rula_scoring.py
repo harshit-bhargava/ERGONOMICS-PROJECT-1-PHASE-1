@@ -1,8 +1,7 @@
 """RULA scoring based on the supplied lecture slides and scoring tables.
 
-Scores one observed side and one selected posture at a time.
-Posture categories and task conditions must be assessed and entered;
-they are not inferred automatically from camera angles.
+Scores one side and posture at a time. Video posture estimates are prepared by
+analysis.video_rula; this module applies the supplied RULA tables and bands.
 """
 
 from dataclasses import asdict, dataclass
@@ -188,10 +187,9 @@ def _force_load_score(observation: RULAObservation) -> int:
     if observation.load_lbs > 20.0:
         if observation.load_mode in {"static", "repeated"}:
             return 3
-        raise ValueError(
-            "The supplied slides do not specify a score for an intermittent "
-            "load over 20 lb. Review this case against the RULA worksheet."
-        )
+        # The supplied table leaves this combination unspecified. Use the
+        # conservative highest load category and disclose the assumption.
+        return 3
 
     if 5.0 <= observation.load_lbs <= 20.0:
         if observation.load_mode == "intermittent":
@@ -201,11 +199,10 @@ def _force_load_score(observation: RULAObservation) -> int:
     if observation.load_lbs < 5.0 and observation.load_mode == "intermittent":
         return 0
 
-    # The slides do not state a category for <5 lb held statically or repeated.
-    raise ValueError(
-        "The supplied slides do not specify a load score for loads under "
-        "5 lb in static or repeated use. Review that case against the worksheet."
-    )
+    # The supplied table leaves this combination unspecified. Treat loads below
+    # 5 lb as zero force points; any inferred static/repetition point is scored
+    # separately through the muscle-use adjustment.
+    return 0
 
 
 def score_rula(observation: RULAObservation) -> RULAResult:

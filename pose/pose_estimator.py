@@ -1,6 +1,6 @@
 """Deep-learning skeletal pose estimator with synthesized neck landmark and excluded facial peripherals (eyes and ears)."""
 
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 import numpy as np
 from ultralytics import YOLO
 
@@ -34,29 +34,13 @@ class YOLOSkeletonEstimator:
     17: "Neck",
 }
 
-    def estimate(self, frame_bgr: np.ndarray) -> Optional[Dict[int, KeypointData]]:
-        """Run pose inference and construct the ergonomic skeletal dictionary."""
-        results = self.model(frame_bgr, verbose=False)
-        if not results or len(results[0].keypoints) == 0:
-            return None
-
-        kpts_obj = results[0].keypoints
-        coords = kpts_obj.xyn[0].cpu().numpy()  # Normalized coordinates [17, 2]
-        confs = (
-            kpts_obj.conf[0].cpu().numpy()
-            if kpts_obj.conf is not None
-            else np.ones(len(coords))
-        )
-
+    def _make_keypoints(self, coords, confs) -> Optional[Dict[int, KeypointData]]:
+        """Convert one detected person to normalized application keypoints."""
         if np.mean(confs) < 0.25:
             return None
 
         keypoints: Dict[int, KeypointData] = {}
-
-        # 1. Populate body keypoints, skipping eyes (1, 2) and ears (3, 4)
         for idx in range(len(coords)):
-            # Keep ears (3, 4) for head-orientation measurements.
-            # Skip only the eyes (1, 2).
             if idx in (1, 2):
                 continue
             name = self.keypoint_names.get(idx, f"P_{idx}")
@@ -69,10 +53,8 @@ class YOLOSkeletonEstimator:
                 visibility=float(confs[idx]),
             )
 
-        # 2. Synthesize Neck landmark (ID: 17) as midpoint of Shoulders
         l_sho_conf = float(confs[5])
         r_sho_conf = float(confs[6])
-
         if l_sho_conf > 0.25 and r_sho_conf > 0.25:
             neck_x = float((coords[5][0] + coords[6][0]) / 2.0)
             neck_y = float((coords[5][1] + coords[6][1]) / 2.0)
@@ -93,8 +75,32 @@ class YOLOSkeletonEstimator:
                 z=0.0,
                 visibility=neck_conf,
             )
-
         return keypoints
+
+    def estimate_all(self, frame_bgr: np.ndarray) -> List[Dict[int, KeypointData]]:
+        """Run pose inference and return every confidently detected person."""
+        results = self.model(frame_bgr, verbose=False)
+        if not results or len(results[0].keypoints) == 0:
+            return []
+
+        kpts_obj = results[0].keypoints
+        coords_all = kpts_obj.xyn.cpu().numpy()
+        confs_all = (
+            kpts_obj.conf.cpu().numpy()
+            if kpts_obj.conf is not None
+            else np.ones(coords_all.shape[:2], dtype=np.float32)
+        )
+        people = []
+        for coords, confs in zip(coords_all, confs_all):
+            person = self._make_keypoints(coords, confs)
+            if person is not None:
+                people.append(person)
+        return people
+
+    def estimate(self, frame_bgr: np.ndarray) -> Optional[Dict[int, KeypointData]]:
+        """Run pose inference and return the highest-ranked detected person."""
+        people = self.estimate_all(frame_bgr)
+        return people[0] if people else None
 
     def release(self) -> None:
         """Release allocated resources."""

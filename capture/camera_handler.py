@@ -10,7 +10,11 @@ import config
 class CameraHandler:
     """Handles video stream input, countdown timers, and periodic snapshot triggers."""
 
-    def __init__(self, camera_source: Union[int, str] = config.CAMERA_INDEX) -> None:
+    def __init__(
+        self,
+        camera_source: Union[int, str] = config.CAMERA_INDEX,
+        interval_seconds: float = config.SNAPSHOT_INTERVAL_SECONDS,
+    ) -> None:
         self.cap = cv2.VideoCapture(camera_source)
         if isinstance(camera_source, int):
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_FRAME_WIDTH)
@@ -20,6 +24,7 @@ class CameraHandler:
         self.last_snapshot_time = time.time()
         self.flash_start_time = 0.0
         self.force_trigger = False
+        self.interval_seconds = float(interval_seconds)
 
     @property
     def is_open(self) -> bool:
@@ -46,7 +51,7 @@ class CameraHandler:
 
 
         trigger = False
-        interval = getattr(config, "SNAPSHOT_INTERVAL_SECONDS", 6.0)
+        interval = self.interval_seconds
 
         # Trigger snapshot when interval expires or when manual 'S' key is pressed
         if elapsed_time >= interval or self.force_trigger:

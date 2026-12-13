@@ -1,8 +1,12 @@
 """Entry point for live-camera and uploaded-video pose analysis."""
 
 from pathlib import Path
+from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
+import time
+import math
 import webbrowser
 
 import cv2
@@ -34,10 +38,7 @@ def choose_video_file() -> str | None:
         except FileNotFoundError:
             print("[ERROR] macOS osascript was not found.")
             return None
-
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-        return None
+        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
     try:
         import tkinter as tk
@@ -66,86 +67,104 @@ def choose_video_file() -> str | None:
         return None
 
 
-def choose_input_mode() -> tuple[str | None, str | None]:
-    """Show clickable source buttons and the platform's video file picker."""
-    window_name = "Ergonomics Analysis - Choose Source"
-    canvas = np.full((360, 900, 3), 245, dtype=np.uint8)
-    selection = {"mode": None, "video_path": None, "open_picker": False}
-
-    def draw_button(image, left, top, right, bottom, label):
-        cv2.rectangle(image, (left, top), (right, bottom), (35, 125, 70), -1)
-        cv2.rectangle(image, (left, top), (right, bottom), (20, 75, 40), 2)
-        text_size = cv2.getTextSize(
-            label, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2
-        )[0]
-        text_x = left + (right - left - text_size[0]) // 2
-        text_y = top + (bottom - top + text_size[1]) // 2
-        cv2.putText(
-            image,
-            label,
-            (text_x, text_y),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.8,
-            (255, 255, 255),
-            2,
-            cv2.LINE_AA,
-        )
-
-    def mouse_callback(event, x, y, _flags, _parameter):
-        if event != cv2.EVENT_LBUTTONDOWN:
-            return
-
-        if 100 <= x <= 420 and 170 <= y <= 270:
-            selection["mode"] = "live"
-        elif 480 <= x <= 800 and 170 <= y <= 270:
-            selection["open_picker"] = True
-
-    cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
-    cv2.setMouseCallback(window_name, mouse_callback)
-
+def _setup_screen(title, fields, button="Continue"):
+    """Small numeric-entry dialog; all window events stay on the main thread."""
+    window = "Ergonomics Analysis - Setup"
+    values = ["" for _ in fields]
+    active = 0
+    clicked = [None]
+    error = ""
+    height = 180 + len(fields) * 100
+    cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+    def mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            clicked[0] = (x, y)
+    cv2.setMouseCallback(window, mouse)
     try:
-        while selection["mode"] is None:
-            canvas[:] = (245, 245, 245)
-            cv2.putText(
-                canvas,
-                "Choose an analysis source",
-                (215, 90),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
-                (35, 35, 35),
-                2,
-                cv2.LINE_AA,
-            )
-            cv2.putText(
-                canvas,
-                "Click an option below to continue",
-                (260, 130),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (80, 80, 80),
-                1,
-                cv2.LINE_AA,
-            )
-            draw_button(canvas, 100, 170, 420, 270, "1. Live Camera")
-            draw_button(canvas, 480, 170, 800, 270, "2. Upload Video")
-            cv2.imshow(window_name, canvas)
-
-            key = cv2.waitKey(30) & 0xFF
-            if key in (27, ord("q")):
-                break
-
-            if selection["open_picker"]:
-                selection["open_picker"] = False
-                selected_path = choose_video_file()
-                if selected_path:
-                    selection["mode"] = "video"
-                    selection["video_path"] = selected_path
-                # Canceling the picker leaves the two source buttons available.
-
+        while True:
+            image = np.full((height, 1040, 3), 248, dtype=np.uint8)
+            cv2.putText(image, title, (24, 42), cv2.FONT_HERSHEY_SIMPLEX, .8, (30, 45, 35), 2)
+            for i, (label, validator) in enumerate(fields):
+                y = 75 + i * 100
+                cv2.putText(image, label, (24, y), cv2.FONT_HERSHEY_SIMPLEX, .52, (40, 40, 40), 1)
+                cv2.rectangle(image, (24, y+10), (1000, y+55), (35, 130, 65) if active == i else (150,150,150), 2)
+                cv2.putText(image, values[i] + ("|" if active == i else ""), (36,y+42), cv2.FONT_HERSHEY_SIMPLEX,.7,(30,30,30),2)
+            cv2.rectangle(image,(24,height-65),(340,height-15),(40,115,45),-1)
+            cv2.putText(image,button,(40,height-32),cv2.FONT_HERSHEY_SIMPLEX,.65,(255,255,255),2)
+            cv2.putText(image,error,(360,height-30),cv2.FONT_HERSHEY_SIMPLEX,.48,(30,30,200),1)
+            cv2.imshow(window,image)
+            key = cv2.waitKey(25) & 0xFF
+            submit = key in (10,13)
+            if clicked[0]:
+                x,y=clicked[0]; clicked[0]=None
+                if 24 <= x <= 1000 and 85 <= y < 75+len(fields)*100:
+                    active = min((y-85)//100,len(fields)-1)
+                submit = submit or (24 <= x <= 340 and height-65 <= y <= height-15)
+            if key == 27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1:
+                return None
+            if key == 9:
+                active = (active+1)%len(fields)
+            elif key in (8,127):
+                values[active]=values[active][:-1]
+            elif key in b"0123456789.":
+                values[active]+=chr(key)
+            if submit:
+                try:
+                    numbers = [float(value) for value in values]
+                    for i,(number,(_,validator)) in enumerate(zip(numbers,fields)):
+                        if not math.isfinite(number) or not validator(number):
+                            active=i
+                            raise ValueError()
+                    return numbers
+                except ValueError:
+                    error="Complete every field with a valid value."
     finally:
-        cv2.destroyWindow(window_name)
+        cv2.destroyWindow(window)
 
-    return selection["mode"], selection["video_path"]
+
+def choose_input_mode():
+    window="Ergonomics Analysis - Choose Source"
+    selected=[None]
+    cv2.namedWindow(window,cv2.WINDOW_AUTOSIZE)
+    def mouse(event,x,y,flags,param):
+        if event == cv2.EVENT_LBUTTONDOWN and 130 <= y <= 230:
+            if 30 <= x <= 440: selected[0]="live"
+            elif 480 <= x <= 890: selected[0]="video"
+    cv2.setMouseCallback(window,mouse)
+    try:
+        while selected[0] is None:
+            image=np.full((280,920,3),248,dtype=np.uint8)
+            cv2.putText(image,"Choose an analysis source",(150,65),cv2.FONT_HERSHEY_SIMPLEX,1,(30,40,30),2)
+            for x,label in ((30,"Live Camera"),(480,"Upload Video")):
+                cv2.rectangle(image,(x,130),(x+410,230),(40,115,45),-1)
+                cv2.putText(image,label,(x+65,190),cv2.FONT_HERSHEY_SIMPLEX,.9,(255,255,255),2)
+            cv2.imshow(window,image)
+            key=cv2.waitKey(25)&0xFF
+            if key==27 or cv2.getWindowProperty(window,cv2.WND_PROP_VISIBLE)<1: return None
+            if key==ord("1"): selected[0]="live"
+            if key==ord("2"): selected[0]="video"
+        return selected[0]
+    finally:
+        cv2.destroyWindow(window)
+
+
+def finish_assessment(session, reporter):
+    """Both capture modes must collect fresh task inputs before any final score."""
+    from video_session import finalize_session
+    if not session["intervals"]:
+        print("[INFO] No samples captured.")
+        return
+    values = _setup_screen("Capture complete - wrist and carried load", [
+        ("Wrist twist: 1 = mid-range, 2 = at or near end of rotation", lambda v:v in (1,2)),
+        ("Carried weight in pounds (enter 0 for no load)", lambda v:v>=0),
+    ], "Calculate RULA")
+    if values is None:
+        print("[INFO] Assessment cancelled; captured snapshots remain saved.")
+        return
+    factors={"wrist_twist_score":int(values[0]),"load_lbs":values[1]}
+    summary_path=finalize_session(session,reporter,factors)
+    print(f"[INFO] HTML summary saved: {summary_path.resolve()}")
+    webbrowser.open(summary_path.resolve().as_uri())
 
 
 def analyze_frame(frame_bgr, estimator, hand_tracker, visualizer):
@@ -156,14 +175,21 @@ def analyze_frame(frame_bgr, estimator, hand_tracker, visualizer):
         body_keypoints=keypoints,
     )
 
-    joint_angles = (
-        compute_all_joint_angles(
-            keypoints,
-            hand_keypoints=hand_keypoints,
+    joint_angles = {}
+    if keypoints:
+        height, width = frame_bgr.shape[:2]
+        pixel_keypoints = {
+            index: replace(point, x=point.x * width, y=point.y * height)
+            for index, point in keypoints.items()
+        }
+        pixel_hands = {
+            name: (point[0] * width, point[1] * height)
+            for name, point in hand_keypoints.items()
+        }
+        joint_angles = compute_all_joint_angles(
+            pixel_keypoints,
+            hand_keypoints=pixel_hands,
         )
-        if keypoints
-        else {}
-    )
 
     display_frame = frame_bgr.copy()
     if keypoints:
@@ -182,26 +208,28 @@ def analyze_frame(frame_bgr, estimator, hand_tracker, visualizer):
     return keypoints, joint_angles, display_frame
 
 
-def create_and_open_summary(reporter, report_paths, source_type, source_name=None):
-    """Create this session's HTML summary and open it in the default browser."""
-    if not report_paths:
-        print("[INFO] No snapshots were saved, so no summary page was created.")
-        return
-
-    summary_path = reporter.generate_html_summary(
-        report_paths=report_paths,
-        source_type=source_type,
-        source_name=source_name,
+def show_progress(message: str, detail: str = "") -> None:
+    """Keep a visible status window while models or videos are processed."""
+    canvas = np.full((220, 820, 3), 248, dtype=np.uint8)
+    cv2.putText(
+        canvas, message[:72], (28, 85), cv2.FONT_HERSHEY_SIMPLEX,
+        0.8, (35, 80, 45), 2, cv2.LINE_AA,
     )
-    print(f"[INFO] HTML summary saved: {summary_path.resolve()}")
+    if detail:
+        cv2.putText(
+            canvas, detail[:90], (28, 135), cv2.FONT_HERSHEY_SIMPLEX,
+            0.55, (75, 75, 75), 1, cv2.LINE_AA,
+        )
+    cv2.imshow("Ergonomics Analysis - Progress", canvas)
+    cv2.waitKey(1)
 
-    if not webbrowser.open(summary_path.resolve().as_uri()):
-        print("[WARNING] Could not open the summary automatically.")
 
-
-def run_live_camera(estimator, hand_tracker, visualizer, reporter) -> None:
-    """Run the existing live-camera workflow."""
-    camera = CameraHandler()
+def run_live_camera(
+    estimator, hand_tracker, visualizer, reporter, interval_seconds: float
+) -> None:
+    """Capture timed samples, then collect inputs for the shared assessment."""
+    cv2.destroyWindow("Ergonomics Analysis - Progress")
+    camera = CameraHandler(interval_seconds=interval_seconds)
 
     if not camera.is_open:
         print("[ERROR] Camera initialization failed.")
@@ -210,10 +238,12 @@ def run_live_camera(estimator, hand_tracker, visualizer, reporter) -> None:
 
     print(
         f"[INFO] Live snapshots are saved every "
-        f"{config.SNAPSHOT_INTERVAL_SECONDS} seconds."
+        f"{interval_seconds:g} seconds."
     )
     print("[INFO] Press S to save a snapshot. Press Q to quit.")
     report_paths = []
+    intervals = []
+    started = time.monotonic()
 
     try:
         while True:
@@ -229,20 +259,31 @@ def run_live_camera(estimator, hand_tracker, visualizer, reporter) -> None:
                 visualizer,
             )
 
-            if trigger_snapshot:
+            if trigger_snapshot or not intervals:
+                sample_time = time.monotonic() - started if intervals else 0.0
                 _image_path, report_path = reporter.save_snapshot(
                     frame_bgr=frame_raw,
-                    snapshot_index=camera.snapshot_index,
+                    snapshot_index=len(intervals)+1,
                     keypoints=keypoints,
                     joint_angles=joint_angles,
                     source_type="live",
+                    source_time_seconds=sample_time,
                 )
                 report_paths.append(report_path)
+                from analysis.video_rula import infer_posture_adjustments
+                if intervals:
+                    intervals[-1]["end"] = sample_time
+                    intervals[-1]["duration"] = sample_time - intervals[-1]["start"]
+                intervals.append({"start":sample_time,"end":sample_time,"duration":0.0,
+                    "score":None,"side":None,"components":{},
+                    "posture_angles":{side:joint_angles for side in ("left","right")},
+                    "posture_adjustments":{side:infer_posture_adjustments(keypoints,side,(frame_raw.shape[1],frame_raw.shape[0])) for side in ("left","right")},
+                    "views":{"single":_image_path.name}})
                 camera.trigger_flash()
 
             countdown = max(
                 0.0,
-                config.SNAPSHOT_INTERVAL_SECONDS - elapsed_time,
+                interval_seconds - elapsed_time,
             )
             display_frame = visualizer.draw_hud(
                 frame=display_frame,
@@ -260,141 +301,129 @@ def run_live_camera(estimator, hand_tracker, visualizer, reporter) -> None:
                 camera.force_snapshot()
 
     finally:
+        capture_end = time.monotonic() - started
         camera.release()
         cv2.destroyAllWindows()
 
-    create_and_open_summary(
-        reporter=reporter,
-        report_paths=report_paths,
-        source_type="live",
-    )
+    if intervals:
+        intervals[-1]["end"] = capture_end
+        intervals[-1]["duration"] = intervals[-1]["end"]-intervals[-1]["start"]
+    finish_assessment({"intervals":intervals,"report_paths":report_paths,
+        "source_type":"live","source_name":"Live camera","camera_layout":"single view","offsets":{}},reporter)
 
 
 def run_video_file(
-    video_path_text: str,
-    estimator,
-    hand_tracker,
-    visualizer,
-    reporter,
+    video_paths: dict[str, str],
+    interval_seconds: float,
 ) -> None:
-    """Analyze and save a frame every configured number of video seconds."""
-    video_path = Path(video_path_text).expanduser()
-    if not video_path.is_file():
-        print(f"[ERROR] Video file not found: {video_path}")
-        return
+    """Load models and analyze video in a worker while the UI stays responsive."""
+    from video_session import analyze_session
 
-    video = cv2.VideoCapture(str(video_path))
-    if not video.isOpened():
-        print(f"[ERROR] Could not open video: {video_path}")
-        video.release()
-        return
+    state = {
+        "message": "Starting video analysis",
+        "detail": "Loading the pose and hand models",
+    }
 
-    fps = video.get(cv2.CAP_PROP_FPS)
-    if fps <= 0:
-        print("[ERROR] Could not read the video's frame rate.")
-        video.release()
-        return
+    def update_progress(sample, total, view):
+        if sample <= 0:
+            message = "Detecting camera layout"
+        else:
+            message = f"Analyzing sample {sample} of {total}"
+        state["message"] = message
+        state["detail"] = f"Every {interval_seconds:g}s - {view}"
 
-    interval_seconds = float(config.SNAPSHOT_INTERVAL_SECONDS)
-    if interval_seconds <= 0:
-        print("[ERROR] Snapshot interval must be greater than zero.")
-        video.release()
-        return
-
-    # Sampling begins at frame 0, then advances by six seconds of video time.
-    interval_frames = max(1, round(fps * interval_seconds))
-    frame_index = 0
-    snapshot_index = 0
-    next_sample_frame = 0
-    report_paths = []
-
-    print(f"[INFO] Analyzing video: {video_path.name}")
-    print(f"[INFO] Video frame rate: {fps:.2f} FPS")
-    print(
-        f"[INFO] Saving one sample every {interval_seconds:g} "
-        "video seconds, starting at 0 seconds."
-    )
-    print("[INFO] Press Q in the video window to stop early.")
+    def analyze_in_background():
+        estimator = None
+        hand_tracker = None
+        try:
+            state["message"] = "Loading pose model"
+            state["detail"] = "First startup may take a little longer"
+            estimator = YOLOSkeletonEstimator()
+            state["message"] = "Loading hand tracking"
+            state["detail"] = "Preparing video analysis"
+            hand_tracker = MediaPipeHandTracker(static_images=True)
+            visualizer = SkeletonVisualizer()
+            reporter = ReportGenerator()
+            state["message"] = "Preparing video analysis"
+            session = analyze_session(
+                video_paths,
+                estimator,
+                hand_tracker,
+                visualizer,
+                analyze_frame,
+                reporter,
+                interval_seconds=interval_seconds,
+                progress_callback=update_progress,
+            )
+            return session, reporter
+        finally:
+            if estimator is not None:
+                estimator.release()
+            if hand_tracker is not None:
+                hand_tracker.release()
 
     try:
-        while True:
-            success, frame_raw = video.read()
-            if not success:
-                print("[INFO] Reached the end of the video.")
-                break
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(analyze_in_background)
+            while not future.done():
+                show_progress(state["message"], state["detail"])
+                cv2.waitKey(40)
+            session, reporter = future.result()
+    except (ValueError, OSError) as error:
+        print(f"[ERROR] {error}")
+        return
+    cv2.destroyWindow("Ergonomics Analysis - Progress")
+    finish_assessment(session, reporter)
 
-            if frame_index >= next_sample_frame:
-                source_time_seconds = frame_index / fps
-                keypoints, joint_angles, display_frame = analyze_frame(
-                    frame_raw,
-                    estimator,
-                    hand_tracker,
-                    visualizer,
-                )
-
-                snapshot_index += 1
-                _image_path, report_path = reporter.save_snapshot(
-                    frame_bgr=frame_raw,
-                    snapshot_index=snapshot_index,
-                    keypoints=keypoints,
-                    joint_angles=joint_angles,
-                    source_type="video",
-                    source_name=video_path.name,
-                    source_time_seconds=round(source_time_seconds, 3),
-                )
-                report_paths.append(report_path)
-
-                next_sample_frame += interval_frames
-                cv2.imshow(config.WINDOW_TITLE, display_frame)
-                key = cv2.waitKey(1) & 0xFF
-                if key == ord("q"):
-                    print("[INFO] Video analysis stopped by user.")
-                    break
-
-            frame_index += 1
-
-    finally:
-        video.release()
-        cv2.destroyAllWindows()
-
-    create_and_open_summary(
-        reporter=reporter,
-        report_paths=report_paths,
-        source_type="video",
-        source_name=video_path.name,
-    )
 
 
 def main() -> None:
-    mode, video_path = choose_input_mode()
+    mode = choose_input_mode()
     if mode is None:
         print("[INFO] No analysis mode was selected.")
         return
 
-    estimator = YOLOSkeletonEstimator()
-    hand_tracker = MediaPipeHandTracker()
-    visualizer = SkeletonVisualizer()
-    reporter = ReportGenerator()
+    settings = _setup_screen("Choose snapshot interval", [
+        ("Seconds between snapshots (any positive number, e.g. 1, 4, 20 or 0.5)", lambda v:v>0)
+    ])
+    if settings is None:
+        return
+    interval_seconds=settings[0]
+    if mode == "video":
+        path=choose_video_file()
+        if path is None:
+            return
+        video_path={"single":path}
+        try:
+            run_video_file(video_path, interval_seconds)
+        finally:
+            cv2.destroyAllWindows()
+        print("[INFO] Analysis finished.")
+        return
+
+    estimator = None
+    hand_tracker = None
 
     try:
+        show_progress("Loading pose model", "First startup can take a little longer")
+        estimator = YOLOSkeletonEstimator()
+        show_progress("Loading hand tracking", "Preparing the selected analysis mode")
+        hand_tracker = MediaPipeHandTracker(static_images=(mode == "video"))
+        visualizer = SkeletonVisualizer()
+        reporter = ReportGenerator()
         if mode == "live":
             run_live_camera(
                 estimator,
                 hand_tracker,
                 visualizer,
                 reporter,
-            )
-        elif mode == "video" and video_path is not None:
-            run_video_file(
-                video_path,
-                estimator,
-                hand_tracker,
-                visualizer,
-                reporter,
+                interval_seconds,
             )
     finally:
-        estimator.release()
-        hand_tracker.release()
+        if estimator is not None:
+            estimator.release()
+        if hand_tracker is not None:
+            hand_tracker.release()
         cv2.destroyAllWindows()
 
     print("[INFO] Analysis finished.")

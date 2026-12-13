@@ -87,6 +87,8 @@ class ReportGenerator:
         report_paths: list[Path],
         source_type: str,
         source_name: Optional[str] = None,
+        extra_html: str = "",
+        include_rula_form: bool = False,
     ) -> Path:
         """Create a readable, self-contained HTML summary for one session."""
         records = []
@@ -724,6 +726,10 @@ downloadButton.addEventListener("click", () => {
             .replace("__SAMPLES__", posture_samples)
         )
 
+        if not include_rula_form:
+            assessment_form = ""
+            rula_script = ""
+
         source_label = esc(source_name or "Camera")
         report_html = f"""<!doctype html>
 <html lang="en">
@@ -786,6 +792,7 @@ downloadButton.addEventListener("click", () => {
     <h1>{esc(session_title)}</h1>
     <p class="subtitle">Sampled pose and joint-angle measurements from this analysis session.</p>
   </header>
+  {extra_html}
   <section class="cards" aria-label="Session overview">
     <div class="card"><span class="card-label">Input</span><span class="card-value">{esc(source_type.title())}</span></div>
     <div class="card"><span class="card-label">Source</span><span class="card-value">{source_label}</span></div>

@@ -47,12 +47,11 @@ Install Python 3.12 first if `python3.12` is not available. macOS uses its built
 
 ## Using the application
 
-1. Run `python main.py` from the cloned project folder with the virtual environment activated.
-2. Choose **Live Camera** or **Upload Video**.
-3. For a video, select a supported video file in the file picker. The app samples it at six-second intervals.
-4. When analysis ends, the HTML summary opens in the default browser. Detailed reports and sample images are saved in `snapshots/`.
-
-Press **Q** to stop analysis. In live mode, press **S** to take a snapshot immediately.
+1. Run `python main.py` from the project folder with the virtual environment activated.
+2. Choose **Live Camera** or **Upload Video** in the application window.
+3. Set the snapshot interval. For uploaded video, select a supported video file when prompted.
+4. During live capture, press **S** to save a sample or **Q** to stop. Video analysis shows its processing progress.
+5. After capture or analysis, enter wrist twist and carried load to calculate the time-weighted RULA result. The HTML summary opens in the default browser. Detailed reports and sample images are saved in `snapshots/`.
 
 ## Dependencies
 

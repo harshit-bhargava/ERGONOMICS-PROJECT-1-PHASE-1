@@ -12,7 +12,7 @@ Point = Tuple[float, float]
 
 
 class MediaPipeHandTracker:
-    def __init__(self) -> None:
+    def __init__(self, static_images: bool = False) -> None:
         if not hasattr(mp, "solutions") or not hasattr(mp.solutions, "hands"):
             installed_version = getattr(mp, "__version__", "unknown")
             raise RuntimeError(
@@ -24,7 +24,10 @@ class MediaPipeHandTracker:
             )
 
         self._hands = mp.solutions.hands.Hands(
-            static_image_mode=False,
+            # Video samples may be several seconds apart, so video analysis
+            # treats each sampled frame as an independent image. Live mode
+            # keeps MediaPipe's temporal tracking for better speed.
+            static_image_mode=static_images,
             max_num_hands=2,
             model_complexity=1,
             min_detection_confidence=0.5,
